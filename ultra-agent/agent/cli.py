@@ -51,6 +51,59 @@ def format_tokens(count: int) -> str:
     return f"{formatted}M"
 
 
+def _render_approval_preview(tool_name: str, args: Dict[str, Any]) -> Optional[Panel]:
+    """Render a compact diff or file preview panel for edit_file / write_file approval."""
+    import difflib
+    from rich.markup import escape
+
+    if tool_name == "edit_file":
+        path = str(args.get("path", "unknown"))
+        old_lines = str(args.get("old_string", "")).splitlines()
+        new_lines = str(args.get("new_string", "")).splitlines()
+        diff = list(difflib.unified_diff(old_lines, new_lines, fromfile=path, tofile=path, lineterm="", n=2))
+        if not diff:
+            return None
+        styled_lines = []
+        for line in diff[:24]:
+            esc = escape(line)
+            if line.startswith("+++") or line.startswith("---"):
+                styled_lines.append(f"[bold]{esc}[/bold]")
+            elif line.startswith("@@"):
+                styled_lines.append(f"[cyan]{esc}[/cyan]")
+            elif line.startswith("+"):
+                styled_lines.append(f"[green]{esc}[/green]")
+            elif line.startswith("-"):
+                styled_lines.append(f"[red]{esc}[/red]")
+            else:
+                styled_lines.append(f"[dim]{esc}[/dim]")
+        if len(diff) > 24:
+            styled_lines.append(f"[dim]... ({len(diff) - 24} more diff line(s))[/dim]")
+        return Panel(
+            "\n".join(styled_lines),
+            title=f"[bold yellow]Proposed Diff: {escape(path)}[/bold yellow]",
+            border_style="yellow",
+            box=ROUNDED,
+            padding=(0, 1),
+        )
+
+    if tool_name == "write_file":
+        path = str(args.get("path", "unknown"))
+        lines = str(args.get("content", "")).splitlines()
+        preview = [f"[green]+ {escape(ln)}[/green]" for ln in lines[:15]]
+        if len(lines) > 15:
+            preview.append(f"[dim]... ({len(lines) - 15} more line(s), {len(lines)} total)[/dim]")
+        if not preview:
+            preview = ["[dim](empty file)[/dim]"]
+        return Panel(
+            "\n".join(preview),
+            title=f"[bold green]File Preview: {escape(path)}[/bold green]",
+            border_style="green",
+            box=ROUNDED,
+            padding=(0, 1),
+        )
+    return None
+
+
 def render_task_with_side_tokens(
     task: str,
     result: str,
@@ -59,18 +112,42 @@ def render_task_with_side_tokens(
     approx_context: int,
     collapsed: bool = False,
     rpd_info: Optional[Dict[str, Any]] = None,
-) -> Table:
-    """Render a task/response on the left and its token summary at the right side."""
+) -> Any:
+    """Render a task/response with side-aligned tokens (or compact subtitle on narrow terminals)."""
     task_preview = task.strip().replace("\n", " ")
     if len(task_preview) > 64:
         task_preview = task_preview[:61] + "..."
 
     total = tokens_up + tokens_down
+    rpd_inline = f" • RPD {rpd_info['used']}/{rpd_info['limit']}" if rpd_info and rpd_info.get("is_google") else ""
+
+    # Responsive fallback for narrow terminals (< 90 cols)
+    if console.width < 90:
+        tok_sub = (
+            f"[cyan]↑{format_tokens(tokens_up)}[/cyan] [green]↓{format_tokens(tokens_down)}[/green] "
+            f"[magenta]Σ{format_tokens(total)}[/magenta] [yellow]~{format_tokens(approx_context)}[/yellow]{rpd_inline}"
+        )
+        if collapsed:
+            return Panel(
+                f"[bold cyan]▸ {task_preview}[/bold cyan]\n{tok_sub}",
+                border_style="dim",
+                box=ROUNDED,
+                padding=(0, 1),
+            )
+        return Panel(
+            Markdown(result),
+            title=f"[bold bright_green]▾ ireri[/bold bright_green] [dim]— {task_preview}[/dim]",
+            subtitle=tok_sub,
+            border_style="bright_green",
+            box=ROUNDED,
+            padding=(0, 1),
+        )
+
     grid = Table.grid(expand=True)
     grid.add_column(ratio=4)
     grid.add_column(width=24, justify="right")
 
-    rpd_inline = f" [dim]RPD {rpd_info['used']}/{rpd_info['limit']}[/dim]" if rpd_info and rpd_info.get("is_google") else ""
+    rpd_badge = f" [dim]RPD {rpd_info['used']}/{rpd_info['limit']}[/dim]" if rpd_info and rpd_info.get("is_google") else ""
 
     if collapsed:
         left_panel = Panel(
@@ -80,7 +157,7 @@ def render_task_with_side_tokens(
             padding=(0, 1),
         )
         right_panel = Panel(
-            f"[cyan]↑{format_tokens(tokens_up)}[/cyan] [green]↓{format_tokens(tokens_down)}[/green] [magenta]Σ{format_tokens(total)}[/magenta]{rpd_inline}",
+            f"[cyan]↑{format_tokens(tokens_up)}[/cyan] [green]↓{format_tokens(tokens_down)}[/green] [magenta]Σ{format_tokens(total)}[/magenta]{rpd_badge}",
             border_style="dim",
             box=ROUNDED,
             padding=(0, 1),
@@ -191,30 +268,27 @@ def _progress_callback(event: str, data: Dict[str, Any], thinking: Optional["Thi
     elif event == "tool_start":
         if thinking:
             thinking.stop()
-        console.print()  # spacing before tool action
         tool = data["tool"]
         args = data.get("args", {})
         if tool == "write_file":
-            console.print(f"  [green]>[/green] Creating file: [bold]{args.get('path', 'unknown')}[/bold]")
+            console.print(f"  [green]>[/green] Creating: [bold]{args.get('path', 'unknown')}[/bold]")
         elif tool == "edit_file":
-            console.print(f"  [yellow]>[/yellow] Editing file: [bold]{args.get('path', 'unknown')}[/bold]")
+            console.print(f"  [yellow]>[/yellow] Editing: [bold]{args.get('path', 'unknown')}[/bold]")
         elif tool == "read_file":
-            console.print(f"  [blue]>[/blue] Reading file: [bold]{args.get('path', 'unknown')}[/bold]")
+            console.print(f"  [blue]>[/blue] Reading: [bold]{args.get('path', 'unknown')}[/bold]")
         elif tool == "list_files":
-            console.print(f"  [blue]>[/blue] Listing directory: [bold]{args.get('path', '.')}[/bold]")
+            console.print(f"  [blue]>[/blue] Listing: [bold]{args.get('path', '.')}[/bold]")
         elif tool == "run_command":
             cmd = args.get('command', 'unknown')
-            console.print(f"  [magenta]>[/magenta] Running: [dim]{cmd[:60]}[/dim]...")
+            console.print(f"  [magenta]>[/magenta] Running: [dim]{cmd[:60]}[/dim]")
         elif tool == "delete_file":
             console.print(f"  [red]>[/red] Deleting: [bold]{args.get('path', 'unknown')}[/bold]")
         elif tool == "create_directory":
-            console.print(f"  [green]>[/green] Creating directory: [bold]{args.get('path', 'unknown')}[/bold]")
-        elif tool == "search_files":
+            console.print(f"  [green]>[/green] Mkdir: [bold]{args.get('path', 'unknown')}[/bold]")
+        elif tool in ("search_files", "search_code", "grep"):
             console.print(f"  [blue]>[/blue] Searching: [bold]{args.get('pattern', 'unknown')}[/bold]")
-        elif tool == "grep":
-            console.print(f"  [blue]>[/blue] Grepping: [bold]{args.get('pattern', 'unknown')}[/bold]")
         else:
-            console.print(f"  [dim]>[/dim] {tool}: {args}")
+            console.print(f"  [dim]>[/dim] {tool}")
     elif event == "tool_complete":
         if thinking:
             thinking.stop()
@@ -228,41 +302,41 @@ def _progress_callback(event: str, data: Dict[str, Any], thinking: Optional["Thi
             output = {}
 
         if not success and tool != "run_command":
-            console.print(f"  [red]FAIL[/red] {tool} failed: {data.get('error', 'unknown')}\n")
+            console.print(f"    [red]✗[/red] {tool} failed: {data.get('error', 'unknown')}")
         elif tool == "write_file":
             action = metadata.get("action", "written")
-            console.print(f"  [green]OK[/green] File {action}\n")
+            console.print(f"    [green]✓[/green] File {action}")
         elif tool == "edit_file":
             replacements = output.get("replacements", 0)
-            console.print(f"  [yellow]OK[/yellow] File edited ({replacements} replacement(s))\n")
+            console.print(f"    [yellow]✓[/yellow] Edited ({replacements} replacement(s))")
         elif tool == "read_file":
             lines = output.get("total_lines", 0)
-            console.print(f"  [blue]OK[/blue] Read {lines} lines\n")
+            console.print(f"    [blue]✓[/blue] Read {lines} lines")
         elif tool == "list_files":
             count = metadata.get("count", 0)
-            console.print(f"  [blue]OK[/blue] Found {count} items\n")
+            console.print(f"    [blue]✓[/blue] Found {count} items")
         elif tool == "run_command":
             if success:
                 if metadata.get("background") and metadata.get("process_id"):
                     pid_str = metadata.get("pid", "?")
                     proc_id = metadata["process_id"]
                     console.print(
-                        f"  [magenta]OK[/magenta] Started in background ([cyan]{proc_id}[/cyan], PID {pid_str}) "
-                        f"— use [bold]/logs {proc_id}[/bold] to view logs\n"
+                        f"    [magenta]✓[/magenta] Background ([cyan]{proc_id}[/cyan], PID {pid_str}) "
+                        f"— [bold]/logs {proc_id}[/bold]"
                     )
                 else:
-                    console.print(f"  [magenta]OK[/magenta] Command completed\n")
+                    console.print(f"    [magenta]✓[/magenta] Command completed")
             else:
-                console.print(f"  [red]FAIL[/red] Command failed\n")
+                console.print(f"    [red]✗[/red] Command failed")
         elif tool == "delete_file":
             action = metadata.get("action", "deleted")
-            console.print(f"  [red]OK[/red] {action}\n")
+            console.print(f"    [red]✓[/red] {action}")
         elif tool == "create_directory":
-            console.print(f"  [green]OK[/green] Directory created\n")
-        elif tool == "search_files" or tool == "grep":
-            console.print(f"  [blue]OK[/blue] Search completed\n")
+            console.print(f"    [green]✓[/green] Directory created")
+        elif tool in ("search_files", "search_code", "grep"):
+            console.print(f"    [blue]✓[/blue] Search completed")
         else:
-            console.print(f"  [dim]OK[/dim] {tool} completed\n")
+            console.print(f"    [dim]✓[/dim] {tool} completed")
     elif event == "tool_error":
         if thinking:
             thinking.stop()
@@ -794,7 +868,7 @@ async def _chat_async(
     for line in banner_lines:
         console.print(f"[bold bright_cyan]{line}[/bold bright_cyan]")
     console.print()
-    console.print("[bold bright_green]  Terminal AI Coding Agent  v2.2.0[/bold bright_green]")
+    console.print("[bold bright_green]  Terminal AI Coding Agent  v2.2.1[/bold bright_green]")
     console.print()
     key_status = "[green]Configured[/green]" if config.openai_api_key else "[yellow]Not set (/provider)[/yellow]"
     console.print(render_system_message(
@@ -911,6 +985,9 @@ async def _chat_async(
             justify="center",
         )
         console.print(Panel(approval_text, border_style="yellow" if not dangerous else "red", box=ROUNDED, padding=(0, 1), width=console.width - 4))
+        preview_panel = _render_approval_preview(tool_name, args)
+        if preview_panel is not None:
+            console.print(preview_panel)
 
         loop = asyncio.get_event_loop()
         future = loop.create_future()
@@ -3422,7 +3499,7 @@ def _show_config_command() -> None:
 def _show_version_command() -> None:
     """Handle /version command."""
     console.print(Panel(
-        "[bold bright_blue]IRERI CODE[/bold bright_blue]  [bright_green]v2.2.0[/bright_green]\n"
+        "[bold bright_blue]IRERI CODE[/bold bright_blue]  [bright_green]v2.2.1[/bright_green]\n"
         "Terminal AI Coding Agent\n"
         "https://github.com/ekusafamily/ireri-code",
         title="[bold]Version Info[/bold]",

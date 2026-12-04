@@ -21,8 +21,8 @@ from agent.model import ModelClient, ModelResponse
 from agent.tools import Tool, ToolArgument, ToolRegistry, ToolResult
 
 
-def test_version_is_2_2_0():
-    assert __version__ == "2.2.0"
+def test_version_is_2_2_1():
+    assert __version__ == "2.2.1"
 
 
 def test_nvidia_nim_preset_constants():
@@ -538,6 +538,29 @@ async def test_security_env_masking_root_block_gitignore_and_scrub(monkeypatch, 
     created_gi = (fresh_dir / ".gitignore").read_text(encoding="utf-8")
     for expected in (".ireri/", "*.log", "logs/", "__pycache__/", "node_modules/", "target/", ".env"):
         assert expected in created_gi
+
+
+def test_approval_diff_preview_and_responsive_panel(monkeypatch):
+    from rich.panel import Panel
+    from agent.cli import _render_approval_preview, console, render_task_with_side_tokens
+
+    diff_panel = _render_approval_preview(
+        "edit_file",
+        {"path": "app.py", "old_string": "x = 1", "new_string": "x = 2"},
+    )
+    assert isinstance(diff_panel, Panel)
+
+    write_panel = _render_approval_preview(
+        "write_file",
+        {"path": "new.py", "content": "print('hi')\n"},
+    )
+    assert isinstance(write_panel, Panel)
+    assert _render_approval_preview("read_file", {"path": "app.py"}) is None
+
+    monkeypatch.setattr(console, "width", 75)
+    narrow = render_task_with_side_tokens("task", "ok", 1200, 300, 1500, collapsed=False)
+    assert isinstance(narrow, Panel)
+
 
 
 
