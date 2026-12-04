@@ -21,8 +21,8 @@ from agent.model import ModelClient, ModelResponse
 from agent.tools import Tool, ToolArgument, ToolRegistry, ToolResult
 
 
-def test_version_is_2_1_9():
-    assert __version__ == "2.1.9"
+def test_version_is_2_2_0():
+    assert __version__ == "2.2.0"
 
 
 def test_nvidia_nim_preset_constants():
@@ -486,6 +486,59 @@ async def test_nvidia_40_rpm_rate_limit(monkeypatch):
     waited = await limiter.acquire("meta/llama-3.3-70b-instruct", base_url=NVIDIA_NIM_BASE_URL, progress_callback=lambda e, d: events.append((e, d)))
     assert waited > 0
     assert any(e == "rate_limit_wait" and d.get("rpm_limit") == 2 for e, d in events)
+
+
+@pytest.mark.asyncio
+async def test_security_env_masking_root_block_gitignore_and_scrub(monkeypatch, tmp_path):
+    from agent.session import SessionManager, scrub_secrets
+    from agent.tools.files import DeleteFileArgs, DeleteFileTool, ReadFileArgs, ReadFileTool, WriteFileArgs, WriteFileTool
+
+    monkeypatch.chdir(tmp_path)
+    reset_config()
+    get_config().workspace_root = tmp_path
+
+    # 1. .env masking: only variable names shown by default, values shown only when show_secrets=True
+    env_file = tmp_path / ".env"
+    env_file.write_text("OPENAI_API_KEY=sk-secret-1234567890abcdef\nDEBUG=true\n", encoding="utf-8")
+
+    masked_res = await ReadFileTool().execute(ReadFileArgs(path=".env"))
+    assert masked_res.success is True
+    assert "OPENAI_API_KEY=<redacted>" in masked_res.output["content"]
+    assert "sk-secret-1234567890abcdef" not in masked_res.output["content"]
+    assert masked_res.output["env_masked"] is True
+
+    shown_res = await ReadFileTool().execute(ReadFileArgs(path=".env", show_secrets=True))
+    assert "sk-secret-1234567890abcdef" in shown_res.output["content"]
+
+    # 2. Block deleting or overwriting workspace root
+    del_root = await DeleteFileTool().execute(DeleteFileArgs(path=".", recursive=True))
+    assert del_root.success is False
+    assert "workspace root" in del_root.error.lower()
+
+    write_root = await WriteFileTool().execute(WriteFileArgs(path=".", content="x"))
+    assert write_root.success is False
+    assert "workspace root" in write_root.error.lower()
+
+    # 3. Auto-check .gitignore & scrub API key patterns before saving
+    gitignore = tmp_path / ".gitignore"
+    gitignore.write_text("*.pyc\n", encoding="utf-8")
+    sm = SessionManager(workspace_root=tmp_path)
+    assert ".ireri/" in gitignore.read_text(encoding="utf-8")
+
+    secret_text = "key=nvapi-abcdefghij1234567890 and AIzaSyDummyKeyValue1234567890"
+    scrubbed = scrub_secrets(secret_text)
+    assert "abcdefghij1234567890" not in scrubbed
+    assert "DummyKeyValue" not in scrubbed
+    assert "***REDACTED***" in scrubbed
+
+    # 4. Auto-create comprehensive .gitignore when none exists on init
+    fresh_dir = tmp_path / "fresh_project"
+    fresh_dir.mkdir()
+    SessionManager(workspace_root=fresh_dir)
+    created_gi = (fresh_dir / ".gitignore").read_text(encoding="utf-8")
+    for expected in (".ireri/", "*.log", "logs/", "__pycache__/", "node_modules/", "target/", ".env"):
+        assert expected in created_gi
+
 
 
 

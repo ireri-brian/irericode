@@ -794,7 +794,7 @@ async def _chat_async(
     for line in banner_lines:
         console.print(f"[bold bright_cyan]{line}[/bold bright_cyan]")
     console.print()
-    console.print("[bold bright_green]  Terminal AI Coding Agent  v2.1.9[/bold bright_green]")
+    console.print("[bold bright_green]  Terminal AI Coding Agent  v2.2.0[/bold bright_green]")
     console.print()
     key_status = "[green]Configured[/green]" if config.openai_api_key else "[yellow]Not set (/provider)[/yellow]"
     console.print(render_system_message(
@@ -3176,10 +3176,9 @@ def init(
     if gitignore_path.exists() and not force:
         console.print(render_system_message("[yellow].gitignore already exists. Use --force to overwrite.[/yellow]"))
     else:
-        example_path = Path(__file__).parent.parent / ".gitignore"
-        if example_path.exists():
-            gitignore_path.write_text(example_path.read_text())
-            console.print(render_system_message(f"[green]Created {gitignore_path}[/green]"))
+        from agent.session import DEFAULT_GITIGNORE_CONTENT
+        gitignore_path.write_text(DEFAULT_GITIGNORE_CONTENT, encoding="utf-8")
+        console.print(render_system_message(f"[green]Created {gitignore_path}[/green]"))
 
     console.print()
     console.print(render_system_message("[bold]Next steps:[/bold]"))
@@ -3423,7 +3422,7 @@ def _show_config_command() -> None:
 def _show_version_command() -> None:
     """Handle /version command."""
     console.print(Panel(
-        "[bold bright_blue]IRERI CODE[/bold bright_blue]  [bright_green]v2.1.9[/bright_green]\n"
+        "[bold bright_blue]IRERI CODE[/bold bright_blue]  [bright_green]v2.2.0[/bright_green]\n"
         "Terminal AI Coding Agent\n"
         "https://github.com/ekusafamily/ireri-code",
         title="[bold]Version Info[/bold]",

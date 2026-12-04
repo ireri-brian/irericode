@@ -1,6 +1,7 @@
 """Session and chat history management for ireri."""
 
 import os
+import re
 import json
 import hashlib
 from datetime import datetime
@@ -11,6 +12,87 @@ import logging
 from agent.context import ContextManager, ContextEntry
 
 logger = logging.getLogger(__name__)
+
+DEFAULT_GITIGNORE_CONTENT = """# IRERI Agent & Logs
+.ireri/
+*.log
+logs/
+
+# Environment & Secrets
+.env
+.env.*
+!.env.example
+!.env.template
+
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.venv/
+venv/
+env/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+
+# Node.js / Frontend (React, Vite, Next.js)
+node_modules/
+.next/
+.nuxt/
+.output/
+.vite/
+.turbo/
+.parcel-cache/
+dist/
+build/
+coverage/
+
+# Rust / Go / Java / C++
+target/
+.gradle/
+out/
+cmake-build-*/
+
+# IDE & OS
+.vscode/
+.idea/
+*.swp
+.DS_Store
+Thumbs.db
+"""
+
+_SECRET_PATTERNS = [
+    re.compile(r"(nvapi-[A-Za-z0-9_-]{10,})"),
+    re.compile(r"(AIza[0-9A-Za-z_-]{20,})"),
+    re.compile(r"(sk-[A-Za-z0-9_-]{16,})"),
+    re.compile(r"(ghp_[A-Za-z0-9]{20,})"),
+    re.compile(r"(pypi-[A-Za-z0-9_-]{20,})"),
+    re.compile(r"(Bearer\s+[A-Za-z0-9._-]{16,})"),
+]
+
+
+def scrub_secrets(text: str) -> str:
+    """Redact common API key / token patterns before persisting logs or sessions."""
+    if not text:
+        return text
+    cleaned = text
+    for pat in _SECRET_PATTERNS:
+        cleaned = pat.sub(lambda m: m.group(0)[:6] + "***REDACTED***", cleaned)
+    return cleaned
+
+
+def _scrub_obj(obj: Any) -> Any:
+    """Recursively scrub secret patterns from JSON-serializable structures."""
+    if isinstance(obj, str):
+        return scrub_secrets(obj)
+    if isinstance(obj, list):
+        return [_scrub_obj(item) for item in obj]
+    if isinstance(obj, dict):
+        return {k: _scrub_obj(v) for k, v in obj.items()}
+    return obj
 
 
 class SessionManager:
@@ -33,6 +115,7 @@ class SessionManager:
             test_file = ws_dir / ".test_write"
             test_file.touch()
             test_file.unlink()
+            self._ensure_gitignore_ignores_ireri()
             return ws_dir
         except OSError:
             # Fallback to user home directory
@@ -41,6 +124,29 @@ class SessionManager:
             home_dir = Path.home() / ".ireri-code" / "sessions" / f"{name}_{h}"
             home_dir.mkdir(parents=True, exist_ok=True)
             return home_dir
+
+    def _ensure_gitignore_ignores_ireri(self) -> None:
+        """Auto-create .gitignore with ireri, logs, and common language ignores, or append missing ireri/log rules."""
+        try:
+            gitignore = self.workspace_root / ".gitignore"
+            if not gitignore.exists():
+                gitignore.write_text(DEFAULT_GITIGNORE_CONTENT, encoding="utf-8")
+                return
+
+            text = gitignore.read_text(encoding="utf-8", errors="ignore")
+            lines = [ln.strip() for ln in text.splitlines()]
+            missing = []
+            if ".ireri" not in lines and ".ireri/" not in lines:
+                missing.append(".ireri/")
+            if "*.log" not in lines:
+                missing.append("*.log")
+            if "logs/" not in lines and "logs" not in lines:
+                missing.append("logs/")
+            if missing:
+                sep = "" if (not text or text.endswith("\n")) else "\n"
+                gitignore.write_text(text + sep + "\n".join(missing) + "\n", encoding="utf-8")
+        except OSError:
+            pass
 
     def _ensure_dir(self) -> None:
         """Ensure session directory exists."""
@@ -57,7 +163,7 @@ class SessionManager:
                 "workspace_root": str(self.workspace_root),
                 "saved_at": datetime.now().isoformat(),
                 "model": model,
-                "context": context.to_dict(),
+                "context": _scrub_obj(context.to_dict()),
             }
             with open(self.session_file, "w", encoding="utf-8") as f:
                 json.dump(data, f, indent=2, ensure_ascii=False)
@@ -127,17 +233,18 @@ class SessionManager:
                 lines.append(header)
 
             role_upper = role.upper()
+            safe_content = scrub_secrets(content.strip())
             if role_upper == "TOOL_CALL":
                 lines.append(f"[{now_str}] [TOOL_CALL] {tool_name or ''}\n")
                 if tool_args:
-                    lines.append(f"Args: {json.dumps(tool_args, ensure_ascii=False)}\n")
-                lines.append(f"Result: {content.strip()}\n\n")
+                    lines.append(f"Args: {scrub_secrets(json.dumps(tool_args, ensure_ascii=False))}\n")
+                lines.append(f"Result: {safe_content}\n\n")
             elif role_upper == "USER":
-                lines.append(f"[{now_str}] [USER]\n{content.strip()}\n\n")
+                lines.append(f"[{now_str}] [USER]\n{safe_content}\n\n")
             elif role_upper in ("AGENT", "ASSISTANT"):
-                lines.append(f"[{now_str}] [AGENT]\n{content.strip()}\n\n")
+                lines.append(f"[{now_str}] [AGENT]\n{safe_content}\n\n")
             else:
-                lines.append(f"[{now_str}] [{role_upper}]\n{content.strip()}\n\n")
+                lines.append(f"[{now_str}] [{role_upper}]\n{safe_content}\n\n")
 
             with open(self.history_file, "a", encoding="utf-8") as f:
                 f.writelines(lines)
@@ -166,10 +273,10 @@ class SessionManager:
             now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
             lines = [
                 f"[{now_str}] [{error_type.upper()}]\n",
-                f"Message: {message.strip()}\n",
+                f"Message: {scrub_secrets(message.strip())}\n",
             ]
             if details:
-                lines.append(f"Details: {json.dumps(details, ensure_ascii=False)}\n")
+                lines.append(f"Details: {scrub_secrets(json.dumps(details, ensure_ascii=False))}\n")
             lines.append("-" * 80 + "\n\n")
 
             with open(self.error_log_file, "a", encoding="utf-8") as f:

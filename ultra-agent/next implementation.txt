@@ -3,4 +3,9 @@ COUNT the total time for a specific task ,
 maybe output tok/sec for speccific task 
 if the text typed is long and has been pasted like from chatgpt ,
  just show pasted text then the line count of the pasted content 
- kalifonia
+
+time counting for retrying for all models
+waiting for 1 minute for nvidia due to the 40 RPM like to be specifically for nvidia  and if gets error 429 dont show it to the user say model busy right now , error 404 show model not found and any other error show user friendly terms not numerical errors 
+stop glittering 
+clicking the file to automatically open it in editor withouth the need to press ctrl then clicking it 
+an option to collapse the task showing working , with an option to collapse to see now the file editing and commanads in detail

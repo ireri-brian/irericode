@@ -348,6 +348,14 @@ class AgentController:
                                 f"{tool_out_str[-tail:]}"
                             )
 
+                        # Wrap untrusted file/command outputs with data delimiters against prompt injection
+                        if tool_call["function"]["name"] in ("read_file", "search_code", "run_command", "get_process_logs", "list_files"):
+                            tool_out_str = (
+                                f"<untrusted_tool_output tool=\"{tool_call['function']['name']}\">\n"
+                                f"{tool_out_str}\n"
+                                f"</untrusted_tool_output>"
+                            )
+
                         # Add tool result to context
                         self.context.add_tool_result(
                             tool_call_id=tool_call["id"],
@@ -432,6 +440,9 @@ class AgentController:
         # Check configured tool access policy ("allow", "ask", or "deny")
         default_policy = "ask" if tool.requires_approval else "allow"
         policy = self.config.get_tool_access(tool_name, default=default_policy)
+        # Always require explicit approval if read_file is asked to reveal .env secrets
+        if tool_name == "read_file" and args_dict.get("show_secrets") and policy == "allow":
+            policy = "ask"
 
         if policy == "deny":
             if self.progress_callback:

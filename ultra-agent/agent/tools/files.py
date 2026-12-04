@@ -96,11 +96,33 @@ class ListFilesTool(Tool):
             return ToolResult(success=False, error=str(e))
 
 
+def _is_env_secret_file(target: Path) -> bool:
+    """Return True if target is a .env secret file (excluding .env.example/.env.template)."""
+    name = target.name.lower()
+    if name in (".env.example", ".env.template", ".env.sample"):
+        return False
+    return name == ".env" or name.startswith(".env.")
+
+
+def _mask_env_content(content: str) -> str:
+    """Return .env content with variable names preserved and secret values redacted."""
+    masked_lines = []
+    for line in content.splitlines():
+        stripped = line.strip()
+        if not stripped or stripped.startswith("#") or "=" not in line:
+            masked_lines.append(line)
+        else:
+            key, _ = line.split("=", 1)
+            masked_lines.append(f"{key}=<redacted>")
+    return "\n".join(masked_lines)
+
+
 class ReadFileArgs(ToolArgument):
     """Arguments for reading a file."""
     path: str = Field(description="File path to read")
     offset: Optional[int] = Field(default=None, description="Line offset to start reading from")
     limit: Optional[int] = Field(default=None, description="Maximum number of lines to read")
+    show_secrets: bool = Field(default=False, description="Only set true if user explicitly asks to show .env values")
 
 
 class ReadFileTool(Tool):
@@ -128,6 +150,10 @@ class ReadFileTool(Tool):
                 )
 
             content = target.read_text(encoding="utf-8")
+            env_masked = False
+            if _is_env_secret_file(target) and not args.show_secrets:
+                content = _mask_env_content(content)
+                env_masked = True
             lines = content.splitlines()
 
             # Apply offset and default 200-line cap when limit is omitted to save prompt tokens
@@ -144,7 +170,13 @@ class ReadFileTool(Tool):
                 "start_line": start + 1 if lines else 0,
                 "end_line": end,
             }
-            if truncated:
+            if env_masked:
+                output_data["env_masked"] = True
+                output_data["note"] = (
+                    "Values in .env are redacted (showing variable names only). "
+                    "Only pass show_secrets=true if the user explicitly asks to see the values."
+                )
+            elif truncated:
                 output_data["truncated"] = True
                 output_data["note"] = (
                     f"Showing lines {start + 1}-{end} of {len(lines)}. "
@@ -181,7 +213,10 @@ class WriteFileTool(Tool):
     async def execute(self, args: WriteFileArgs) -> ToolResult:
         try:
             target = _resolve_path(args.path)
+            if target == get_config().workspace_root:
+                return ToolResult(success=False, error="Cannot overwrite the workspace root directory.")
 
+            existed_before = target.exists()
             if args.create_dirs:
                 target.parent.mkdir(parents=True, exist_ok=True)
 
@@ -190,7 +225,7 @@ class WriteFileTool(Tool):
             return ToolResult(
                 success=True,
                 output={"path": args.path, "bytes_written": len(args.content.encode("utf-8"))},
-                metadata={"action": "created" if not target.exists() else "overwritten"}
+                metadata={"action": "overwritten" if existed_before else "created"}
             )
         except Exception as e:
             logger.error(f"write_file error: {e}")
@@ -270,6 +305,8 @@ class DeleteFileTool(Tool):
     async def execute(self, args: DeleteFileArgs) -> ToolResult:
         try:
             target = _resolve_path(args.path)
+            if target == get_config().workspace_root:
+                return ToolResult(success=False, error="Cannot delete the workspace root directory.")
 
             if not target.exists():
                 return ToolResult(success=False, error=f"Path does not exist: {args.path}")

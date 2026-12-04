@@ -86,6 +86,10 @@ class SearchCodeTool(Tool):
                 if not file_path.is_file():
                     continue
 
+                fname = file_path.name.lower()
+                if (fname == ".env" or fname.startswith(".env.")) and fname not in (".env.example", ".env.template", ".env.sample"):
+                    continue
+
                 # Skip binary files and large files
                 try:
                     if file_path.stat().st_size > 500_000:
